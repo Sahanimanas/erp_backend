@@ -2185,3 +2185,30 @@ model SchoolSetting {
   @@index([schoolId])
   @@map("school_settings")
 }
+
+// ── Certificates: School Leaving and Bonafide certificates a school issues ────
+/// One issued certificate. `data` holds every field printed on it exactly as
+/// entered at issue time, so a reprint matches the original even after the
+/// student record changes. Deleting only hides it (`deletedAt`).
+model Certificate {
+  id          String    @id @default(cuid())
+  schoolId    String
+  /// SCHOOL_LEAVING | BONAFIDE
+  type        String
+  referenceNo String
+  studentId   String
+  studentName String
+  className   String?
+  session     String?
+  data        Json
+  /// The issue date printed on the certificate (YYYY-MM-DD).
+  issueDate   String
+  issuedBy    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([schoolId, type, referenceNo])
+  @@index([schoolId, type])
+  @@index([studentId])
+}

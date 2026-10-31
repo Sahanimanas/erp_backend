@@ -159,6 +159,8 @@ import biometricRoutes from '@modules/biometric/routes';
 import platformBillingRoutes from '@modules/platformbilling/routes';
 import supportRoutes from '@modules/support/routes';
 import platformUsageRoutes from '@modules/platformusage/routes';
+import reportsRoutes from '@modules/reports/routes';
+import certificateRoutes from '@modules/certificates/routes';
 import deviceIngestRoutes from '@modules/biometric/ingest.routes';
 
 // Auth routes (public, no school context needed)
@@ -207,6 +209,8 @@ app.use(`/api/${config.domain.apiVersion}/content`, contentRoutes);
 app.use(`/api/${config.domain.apiVersion}/platform-billing`, platformBillingRoutes);
 app.use(`/api/${config.domain.apiVersion}/support`, supportRoutes);
 app.use(`/api/${config.domain.apiVersion}/platform-usage`, platformUsageRoutes);
+app.use(`/api/${config.domain.apiVersion}/reports`, reportsRoutes);
+app.use(`/api/${config.domain.apiVersion}/certificates`, certificateRoutes);
 
 // ─────────────────────────────────────────────────────────────────────────
 // ERROR HANDLING
