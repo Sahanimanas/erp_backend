@@ -588,7 +588,8 @@ model Student {
   transportRoutes      TransportStudentRoute[]
   promotions           StudentPromotion[]
 
-  @@unique([schoolId, rollNumber])
+  // Roll numbers repeat across classes (Class 1 and Class 2 both run 01, 02 …).
+  @@unique([sectionId, rollNumber])
   @@index([schoolId])
   @@index([sectionId])
   @@index([userId])
