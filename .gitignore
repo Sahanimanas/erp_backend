@@ -55,3 +55,6 @@ dump.rdb
 *.db
 *.sqlite
 *.sqlite3
+
+# Phone app releases (APK + latest.json) are uploaded to the server, never committed
+storage/app-release/
