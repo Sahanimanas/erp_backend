@@ -123,6 +123,9 @@ model School {
   // UPI payment QR image (data URL / file URL). Printed on demand bills with
   // a "Pay on this QR" caption when set.
   upiQr              String?
+  // School stamp with the principal's signature (image URL). Printed above the
+  // signature line on fee receipts and report cards when set.
+  stampSignature     String?
   website            String?
   foundedYear        Int?
   principalName      String?

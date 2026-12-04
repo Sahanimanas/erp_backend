@@ -1,4 +1,5 @@
 import fs from 'fs';
+import https from 'https';
 import path from 'path';
 import { Router, Request, Response } from 'express';
 import { db } from '@common/database/client';
@@ -172,6 +173,46 @@ router.get('/app-download', (_req: Request, res: Response) => {
   if (!rel || !file || !fs.existsSync(file)) return void res.status(404).json({ success: false, message: 'No app download' });
   res.setHeader('Content-Type', 'application/vnd.android.package-archive');
   res.download(file, `SchoolMitra-${rel.versionName}.apk`);
+});
+
+/**
+ * Image pass-through for uploads on R2. R2's public URL sends no CORS headers,
+ * so a browser canvas (the WhatsApp receipt PDF) cannot read a school's logo or
+ * stamp from it. This serves the same bytes from the API, where the CORS
+ * middleware applies. Only URLs on our own bucket (R2_PUBLIC_URL) are fetched,
+ * never an arbitrary host.
+ *
+ *   GET /api/v1/public/image?u=https://pub-….r2.dev/schools/…png
+ */
+const R2_ORIGIN = (() => {
+  try { return process.env.R2_PUBLIC_URL ? new URL(process.env.R2_PUBLIC_URL).origin : ''; } catch { return ''; }
+})();
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+router.get('/image', (req: Request, res: Response) => {
+  let url: URL;
+  try { url = new URL(String(req.query.u || '')); } catch { return void res.status(400).json({ success: false, message: 'Bad image address' }); }
+  if (!R2_ORIGIN || url.protocol !== 'https:' || url.origin !== R2_ORIGIN) {
+    return void res.status(400).json({ success: false, message: 'Not an uploaded image' });
+  }
+  const upstream = https.get(url, (up) => {
+    const type = String(up.headers['content-type'] || '');
+    const length = Number(up.headers['content-length'] || 0);
+    if (up.statusCode !== 200 || !type.startsWith('image/') || length > MAX_IMAGE_BYTES) {
+      up.resume();
+      return void res.status(404).json({ success: false, message: 'Image not found' });
+    }
+    res.set({
+      'Content-Type': type,
+      'Cache-Control': 'public, max-age=86400',
+      // helmet defaults to same-origin; the web app lives on another origin.
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+    });
+    if (length) res.set('Content-Length', String(length));
+    up.pipe(res);
+  });
+  upstream.setTimeout(15_000, () => upstream.destroy(new Error('timeout')));
+  upstream.on('error', () => { if (!res.headersSent) res.status(502).json({ success: false, message: 'Image unavailable' }); });
 });
 
 export default router;

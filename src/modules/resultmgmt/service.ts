@@ -284,7 +284,7 @@ export class ResultMgmtService {
       where: { id: schoolId },
       select: {
         name: true, phone: true, address: true, city: true, state: true, pincode: true, logo: true, watermark: true,
-        registrationNumber: true, schoolCode: true, principalName: true,
+        registrationNumber: true, schoolCode: true, principalName: true, stampSignature: true,
       },
     });
     const place = [s?.city, s?.state].filter(Boolean).join(', ');
@@ -297,6 +297,7 @@ export class ResultMgmtService {
       registrationNo: s?.registrationNumber ?? '',
       udise: s?.schoolCode ?? '',
       principalName: s?.principalName ?? '',
+      stamp: s?.stampSignature ?? '',
     };
   }
 

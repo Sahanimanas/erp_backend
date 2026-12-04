@@ -9,7 +9,7 @@ const router = Router();
 const SCHOOL_SELECT = {
   id: true, name: true, slug: true, email: true, phone: true,
   address: true, city: true, state: true, pincode: true, country: true,
-  logo: true, watermark: true, upiQr: true, website: true, foundedYear: true,
+  logo: true, watermark: true, upiQr: true, stampSignature: true, website: true, foundedYear: true,
   principalName: true, principalEmail: true, schoolCode: true, registrationNumber: true,
   isActive: true,
 } as const;
@@ -23,7 +23,7 @@ const SCHOOL_SELECT = {
 const EDITABLE_TEXT = [
   'name', 'phone', 'address', 'city', 'state', 'pincode', 'country',
   'website', 'principalName', 'principalEmail', 'schoolCode', 'registrationNumber',
-  'logo', 'watermark', 'upiQr',
+  'logo', 'watermark', 'upiQr', 'stampSignature',
 ] as const;
 
 /** Settings sections the screen may read or write. */
