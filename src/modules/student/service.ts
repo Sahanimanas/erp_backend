@@ -8,6 +8,15 @@ import { CreateStudentRequest, UpdateStudentRequest, UploadStudentDocumentReques
 /** Month keys used across the fee module, e.g. "Jun-2026". */
 const MONTH_RE = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{4}$/;
 
+/**
+ * Roll numbers are unique inside a section, so every class runs 01, 02, 03 …
+ * A roll the school typed ("12", "A-7") is kept as is; one the system hands out
+ * is the next number after the section's highest numeric roll, two digits wide.
+ */
+const formatRoll = (n: number) => String(n).padStart(2, '0');
+const topNumericRoll = (rolls: string[]) =>
+  rolls.reduce((top, r) => (/^\d+$/.test(r) ? Math.max(top, Number(r)) : top), 0);
+
 export class StudentService {
   /**
    * Create student
@@ -270,6 +279,17 @@ export class StudentService {
     if (data.password) userUpdate.password = await hashPassword(data.password);
     if (Object.keys(userUpdate).length) updateData.user = { update: userUpdate };
 
+    // Roll numbers are unique per section: check the section the student ends up in.
+    const rollAfter = updateData.rollNumber ?? student.rollNumber;
+    const sectionAfter = sectionId ?? student.sectionId;
+    if (rollAfter !== student.rollNumber || sectionAfter !== student.sectionId) {
+      const clash = await db.student.findFirst({
+        where: { sectionId: sectionAfter, rollNumber: rollAfter, NOT: { id: studentId } },
+        select: { id: true },
+      });
+      if (clash) throw new Error('Roll number already exists in this section');
+    }
+
     const updated = await db.student.update({
       where: { id: studentId },
       data: updateData,
@@ -475,6 +495,16 @@ export class StudentService {
           section = await db.section.create({ data: { schoolId, classId: toClassId, name: wantName } });
         }
 
+        // Roll numbers are unique per section. If the student's roll is already
+        // taken in the section they move into, they get that section's next number.
+        const rollTaken = await db.student.findFirst({
+          where: { sectionId: section.id, rollNumber: student.rollNumber, NOT: { id: studentId } },
+          select: { id: true },
+        });
+        const newRoll = rollTaken
+          ? formatRoll(topNumericRoll((await db.student.findMany({ where: { sectionId: section.id }, select: { rollNumber: true } })).map((r) => r.rollNumber)) + 1)
+          : null;
+
         // MUST be computed before the section changes — it prices the unpaid
         // months against the class the student is leaving.
         const carriedDue = effectiveMonth
@@ -486,6 +516,7 @@ export class StudentService {
             where: { id: studentId },
             data: {
               sectionId: section!.id,
+              ...(newRoll && { rollNumber: newRoll }),
               ...(effectiveMonth && {
                 feeStartMonth: effectiveMonth,
                 carriedDue: BigInt(Math.max(0, Math.trunc(carriedDue ?? 0))),
@@ -653,7 +684,28 @@ export class StudentService {
       return isNaN(d.getTime()) ? new Date('2010-01-01') : d;
     };
 
-    type Cand = { i: number; r: any; userId: string; email: string | null; rollNumber: string };
+    // Roll numbers are unique per section. A row with no roll number gets the
+    // next one in its section (01, 02, 03 …) after the highest numeric roll
+    // already saved there, skipping any number another row of this file gives.
+    const sectionIds = [...new Set(norm.map((r: any) => r._sectionId).filter(Boolean))] as string[];
+    const existingRolls = sectionIds.length
+      ? await db.student.findMany({ where: { schoolId, sectionId: { in: sectionIds } }, select: { rollNumber: true, sectionId: true } })
+      : [];
+    const rollKeyOf = (sectionId: string, roll: string) => `${sectionId}|${roll.toLowerCase()}`;
+    const takenRollSet = new Set(existingRolls.map((s) => rollKeyOf(s.sectionId, s.rollNumber)));
+    const topRoll = new Map<string, number>();
+    existingRolls.forEach((s) => topRoll.set(s.sectionId, Math.max(topRoll.get(s.sectionId) ?? 0, topNumericRoll([s.rollNumber]))));
+    const fileRolls = new Set(
+      norm.filter((r: any) => r.rollNumber && r._sectionId).map((r: any) => `${r._sectionId}|${Number(r.rollNumber) || r.rollNumber}`)
+    );
+    const nextRoll = (sectionId: string) => {
+      let n = topRoll.get(sectionId) ?? 0;
+      do n++; while (fileRolls.has(`${sectionId}|${n}`));
+      topRoll.set(sectionId, n);
+      return formatRoll(n);
+    };
+
+    type Cand = { i: number; r: any; userId: string; email: string | null; rollNumber: string; rollKey: string };
     const cands: Cand[] = [];
     const emailSeen = new Set<string>();   // de-dupe within the file
     const rollSeen = new Set<string>();
@@ -670,34 +722,32 @@ export class StudentService {
       const email = r.email ? String(r.email).toLowerCase() : null;
       if (email && emailSeen.has(email)) { errors.push(`Row ${i + 1} (${r.firstName}): duplicate email in file (${email})`); return; }
 
-      const rollNumber = String(r.rollNumber || r.registrationNo || `AUTO-${Date.now()}-${i}`);
-      const rollKey = rollNumber.toLowerCase();
-      if (rollSeen.has(rollKey)) { errors.push(`Row ${i + 1} (${r.firstName}): duplicate roll number in file (${rollNumber})`); return; }
+      const rollNumber = String(r.rollNumber || nextRoll(r._sectionId));
+      const rollKey = rollKeyOf(r._sectionId, rollNumber);
+      if (rollSeen.has(rollKey)) { errors.push(`Row ${i + 1} (${r.firstName}): duplicate roll number in this class (${rollNumber})`); return; }
 
       if (email) emailSeen.add(email);
       rollSeen.add(rollKey);
-      cands.push({ i, r, userId: randomUUID(), email, rollNumber });
+      cands.push({ i, r, userId: randomUUID(), email, rollNumber, rollKey });
     });
 
-    // Bulk-check what already exists in this school (two queries, not per-row).
-    // Only real (non-null) emails are checked — emailless rows can't collide.
+    // Bulk-check emails already in this school (one query, not per-row); roll
+    // numbers were loaded per section above. Only real (non-null) emails are
+    // checked — emailless rows can't collide.
     const emails = cands.map((c) => c.email).filter((e): e is string => Boolean(e));
-    const rolls = cands.map((c) => c.rollNumber);
-    const [takenEmails, takenRolls] = await Promise.all([
-      emails.length ? db.user.findMany({ where: { schoolId, email: { in: emails } }, select: { email: true } }) : Promise.resolve([]),
-      rolls.length ? db.student.findMany({ where: { schoolId, rollNumber: { in: rolls } }, select: { rollNumber: true } }) : Promise.resolve([]),
-    ]);
+    const takenEmails = emails.length
+      ? await db.user.findMany({ where: { schoolId, email: { in: emails } }, select: { email: true } })
+      : [];
     const takenEmailSet = new Set(
       takenEmails.map((u) => u.email?.toLowerCase()).filter((e): e is string => Boolean(e))
     );
-    const takenRollSet = new Set(takenRolls.map((s) => s.rollNumber.toLowerCase()));
 
     const userRows: any[] = [];
     const studentRows: any[] = [];
     for (const c of cands) {
       const { r } = c;
       if (c.email && takenEmailSet.has(c.email)) { errors.push(`Row ${c.i + 1} (${r.firstName}): email already exists (${c.email})`); continue; }
-      if (takenRollSet.has(c.rollNumber.toLowerCase())) { errors.push(`Row ${c.i + 1} (${r.firstName}): roll number already exists (${c.rollNumber})`); continue; }
+      if (takenRollSet.has(c.rollKey)) { errors.push(`Row ${c.i + 1} (${r.firstName}): roll number already exists in this class (${c.rollNumber})`); continue; }
 
       // Null out blank / within-file-duplicate unique optional fields so they
       // can't trip the aadhar / admissionNumber unique constraints.

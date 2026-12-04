@@ -8,6 +8,18 @@ import { db } from '@common/database/client';
  */
 const toDate = (v: any) => (v ? new Date(v) : undefined);
 
+/** The usual Indian school ladder, in order — "Add Nursery – Class 12" creates these. */
+const STANDARD_CLASSES = ['Nursery', 'LKG', 'UKG', ...Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`)];
+const ROMAN: Record<string, number> = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12 };
+
+/** What a class name means, so "Class 5", "5", "5th", "Std-5" and "V" all read as "5". */
+const classKey = (name: string) => {
+  const s = name.toLowerCase().replace(/\b(class|std|standard|grade)\b/g, '').replace(/[^a-z0-9]/g, '');
+  const n = s.match(/^0*(\d{1,2})(st|nd|rd|th)?$/);
+  if (n) return n[1];
+  return ROMAN[s] ? String(ROMAN[s]) : s;
+};
+
 export class ClassMgmtService {
   // ── SESSIONS (AcademicYear) ───────────────────────────────────────────────
   async listSessions(schoolId: string) {
@@ -137,6 +149,38 @@ export class ClassMgmtService {
       }
     }
     return cls;
+  }
+
+  /**
+   * Add Nursery, LKG, UKG and Class 1–12 to a session (the active one by
+   * default), each with section A. A class the school already has under any
+   * spelling ("5", "5th", "V") is left untouched; a deleted one of the same
+   * name is restored.
+   */
+  async addStandardClasses(schoolId: string, academicYearId?: string) {
+    const yearId = academicYearId || (await this.defaultYearId(schoolId));
+    if (!yearId) throw new Error('Create a session first');
+    const year = await db.academicYear.findFirst({ where: { id: yearId, schoolId }, select: { id: true } });
+    if (!year) throw new Error('Session not found');
+
+    const rows = await db.class.findMany({ where: { schoolId }, select: { id: true, name: true, deletedAt: true } });
+    const live = new Set(rows.filter((r) => !r.deletedAt).map((r) => classKey(r.name)));
+    const created: string[] = [], restored: string[] = [], skipped: string[] = [];
+
+    for (const [i, name] of STANDARD_CLASSES.entries()) {
+      if (live.has(classKey(name))) { skipped.push(name); continue; }
+      const fields = { academicYearId: yearId, classSequence: i + 1, classType: 'Yearly', enabled: true };
+      const deleted = rows.find((r) => r.deletedAt && r.name === name);
+      const cls = deleted
+        ? await db.class.update({ where: { id: deleted.id }, data: { deletedAt: null, ...fields } })
+        : await db.class.create({ data: { schoolId, name, ...fields } });
+      (deleted ? restored : created).push(name);
+
+      const sec = await db.section.findFirst({ where: { classId: cls.id, name: 'A' } });
+      if (!sec) await db.section.create({ data: { schoolId, classId: cls.id, name: 'A' } });
+      else if (sec.deletedAt) await db.section.update({ where: { id: sec.id }, data: { deletedAt: null } });
+    }
+    return { created, restored, skipped };
   }
 
   private async defaultYearId(schoolId: string) {

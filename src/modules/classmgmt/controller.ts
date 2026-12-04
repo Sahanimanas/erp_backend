@@ -17,6 +17,7 @@ export class ClassMgmtController {
   async listClasses(req: Request, res: Response) { try { ok(res, await svc.listClasses(sid(req), req.query.academicYearId as string)); } catch (e) { fail(res, e); } }
   async saveClass(req: Request, res: Response) { try { ok(res, await svc.saveClass(sid(req), req.body), 'Class saved'); } catch (e) { fail(res, e); } }
   async deleteClass(req: Request, res: Response) { try { ok(res, await svc.deleteClass(sid(req), req.params.id)); } catch (e) { fail(res, e); } }
+  async addStandardClasses(req: Request, res: Response) { try { ok(res, await svc.addStandardClasses(sid(req), req.body?.academicYearId), 'Classes added'); } catch (e) { fail(res, e); } }
 
   // Class details
   async getClassDetails(req: Request, res: Response) { try { ok(res, await svc.getClassDetails(sid(req), req.query.classId as string)); } catch (e) { fail(res, e); } }

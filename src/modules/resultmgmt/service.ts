@@ -1,5 +1,18 @@
 import { db } from '@common/database/client';
 
+type ScaleBand = { grade: string; min: number; max: number; remarks: string };
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+/** YYYY-MM-DD of an instant, on the Indian calendar. */
+const istDate = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+
+/**
+ * The band a percentage falls in. Exact first (68.67 → the 60–70 band); a
+ * school whose bands leave gaps (60–69, 70–79) gets the rounded figure instead.
+ */
+const gradeIn = (scale: ScaleBand[], pct: number) =>
+  (scale.find((b) => pct >= b.min && pct <= b.max) || scale.find((b) => Math.round(pct) >= b.min && Math.round(pct) <= b.max))?.grade ?? '';
+
 /**
  * Result Management — builds directly on Exam Management. Exam subject results
  * read/write the SHARED `StudentMark` table (same as exams.enterStudentMarks)
@@ -265,56 +278,127 @@ export class ResultMgmtService {
   }
 
   // ── REPORT CARDS (generate / view / publish) ───────────────────────────────
+  /** The school's letterhead, as printed at the top of the report card. */
+  private async letterhead(schoolId: string) {
+    const s = await db.school.findUnique({
+      where: { id: schoolId },
+      select: {
+        name: true, phone: true, address: true, city: true, state: true, pincode: true, logo: true, watermark: true,
+        registrationNumber: true, schoolCode: true, principalName: true,
+      },
+    });
+    const place = [s?.city, s?.state].filter(Boolean).join(', ');
+    return {
+      name: s?.name ?? '',
+      address: [s?.address, place && s?.pincode ? `${place} - ${s.pincode}` : place || s?.pincode].filter(Boolean).join(', '),
+      phone: s?.phone ?? '',
+      logo: s?.logo ?? '',
+      watermark: s?.watermark || s?.logo || '',
+      registrationNo: s?.registrationNumber ?? '',
+      udise: s?.schoolCode ?? '',
+      principalName: s?.principalName ?? '',
+    };
+  }
+
   async generateReportCards(schoolId: string, data: any) {
     const { sectionId, examId } = data;
     const academicYearId = data.academicYearId || null;
     const sec = await this.section(schoolId, sectionId);
-    const exam = await db.exam.findFirst({ where: { id: examId, schoolId }, select: { id: true, name: true } });
+    const exam = await db.exam.findFirst({ where: { id: examId, schoolId }, select: { id: true, name: true, endDate: true, academicYearId: true } });
     if (!exam) throw new Error('Select an exam / term');
     const term = data.term || exam.name;
 
     const subjects = await this.classSubjects(sec.classId);
     const cols = await Promise.all(subjects.map(async (s) => ({ id: s.id, name: s.name, total: (await this.totalForSubject(examId, sec.classId, s.id)).total })));
-    let students = await this.students(schoolId, sectionId, 'Name');
-    if (data.studentId) students = students.filter((s) => s.id === data.studentId);
+    // Rank is over the whole section, even when one student's card is generated.
+    const everyone = await this.students(schoolId, sectionId, 'Name');
+    const students = data.studentId ? everyone.filter((s) => s.id === data.studentId) : everyone;
 
     const ids = students.map((s) => s.id);
-    const [marks, remarks, nonMarks, nonSubjects] = await Promise.all([
-      db.studentMark.findMany({ where: { schoolId, examId, studentId: { in: ids } } }),
+    const yearId = academicYearId || exam.academicYearId;
+    const year = yearId
+      ? await db.academicYear.findFirst({ where: { id: yearId, schoolId }, select: { name: true, startDate: true, endDate: true } })
+      : null;
+    // Attendance from the start of the session up to this exam (or today, if sooner).
+    const attTo = new Date(Math.min(Date.now(), exam.endDate.getTime(), (year?.endDate ?? new Date()).getTime()));
+    const [marks, remarks, nonMarks, nonSubjects, details, bands, attendance, school] = await Promise.all([
+      db.studentMark.findMany({ where: { schoolId, examId, studentId: { in: everyone.map((s) => s.id) } } }),
       db.reportCardRemark.findMany({ where: { schoolId, academicYearId, term, studentId: { in: ids } } }),
       db.nonSubjectMark.findMany({ where: { schoolId, term, studentId: { in: ids } } }),
       db.nonSubject.findMany({ where: { schoolId, OR: [{ classId: sec.classId }, { classId: null }], enabled: true }, select: { id: true, name: true, totalMarks: true } }),
+      db.student.findMany({ where: { id: { in: ids } }, select: { id: true, dateOfBirth: true, motherName: true, photo: true, admissionNumber: true, gender: true } }),
+      db.gradingScale.findMany({ where: { schoolId }, orderBy: { minPercent: 'desc' } }),
+      year
+        ? db.studentAttendance.groupBy({ by: ['studentId', 'status'], where: { schoolId, studentId: { in: ids }, date: { gte: year.startDate, lte: attTo } }, _count: true })
+        : Promise.resolve([] as { studentId: string; status: string; _count: number }[]),
+      this.letterhead(schoolId),
     ]);
     const markKey = new Map(marks.map((m) => [`${m.studentId}|${m.subjectId}`, m.marks]));
     const remarkBy = new Map(remarks.map((r) => [r.studentId, r.remark]));
     const nonKey = new Map(nonMarks.map((m) => [`${m.studentId}|${m.nonSubjectId}`, m.marks]));
+    const detailBy = new Map(details.map((d) => [d.id, d]));
+    const scale: ScaleBand[] = bands.map((b) => ({ grade: b.grade, min: b.minPercent, max: b.maxPercent, remarks: b.remarks || '' }));
 
-    let generated = 0;
+    // Present and late count as attended — the rule the Student Profile uses.
+    const attBy = new Map<string, { attended: number; total: number }>();
+    for (const a of attendance) {
+      const c = attBy.get(a.studentId) || { attended: 0, total: 0 };
+      c.total += a._count;
+      if (a.status === 'PRESENT' || a.status === 'LATE') c.attended += a._count;
+      attBy.set(a.studentId, c);
+    }
+
+    // Standard competition ranking on marks obtained (1, 2, 2, 4), among the
+    // students who have at least one mark entered for this exam.
+    const hasMarks = (sid: string) => cols.some((c) => markKey.has(`${sid}|${c.id}`));
+    const obtainedOf = (sid: string) => cols.reduce((sum, c) => sum + (markKey.get(`${sid}|${c.id}`) ?? 0), 0);
+    const ranked = everyone.filter((s) => hasMarks(s.id));
+    const sorted = ranked.map((s) => obtainedOf(s.id)).sort((a, b) => b - a);
+    const rankOf = (obtained: number) => sorted.indexOf(obtained) + 1;
+    const issueDate = istDate(new Date());
+
+    const cardIds: string[] = [];
     for (const s of students) {
       let obtained = 0; let total = 0;
       const subjectRows = cols.map((c) => {
         const scored = markKey.get(`${s.id}|${c.id}`);
         total += c.total;
         if (typeof scored === 'number') obtained += scored;
-        return { subject: c.name, total: c.total, scored: typeof scored === 'number' ? scored : null };
+        const pct = typeof scored === 'number' && c.total ? round2((scored / c.total) * 100) : null;
+        return { subject: c.name, total: c.total, scored: typeof scored === 'number' ? scored : null, percentage: pct, grade: pct === null ? '' : gradeIn(scale, pct) };
       });
-      const nonRows = nonSubjects.map((n) => ({ name: n.name, total: n.totalMarks, scored: nonKey.get(`${s.id}|${n.id}`) ?? null }));
-      const pct = total ? Math.round((obtained / total) * 100) : 0;
-      const grade = await this.gradeFor(schoolId, pct);
+      const nonRows = nonSubjects.map((n) => {
+        const scored = nonKey.get(`${s.id}|${n.id}`) ?? null;
+        const pct = scored !== null && n.totalMarks ? round2((scored / n.totalMarks) * 100) : null;
+        return { name: n.name, total: n.totalMarks, scored, grade: pct === null ? '' : gradeIn(scale, pct) };
+      });
+      const pct = total ? round2((obtained / total) * 100) : 0;
+      const d = detailBy.get(s.id);
+      const att = attBy.get(s.id);
       const cardData = {
-        student: { name: s.name, rollNumber: s.rollNumber, registrationNo: s.registrationNo, fatherName: s.fatherName },
-        className: sec.class.name, sectionName: sec.name, exam: exam.name, term,
+        school,
+        student: {
+          name: s.name, rollNumber: s.rollNumber, registrationNo: s.registrationNo, fatherName: s.fatherName,
+          motherName: d?.motherName || '', dateOfBirth: d?.dateOfBirth ? istDate(d.dateOfBirth) : '', photo: d?.photo || '',
+          admissionNumber: d?.admissionNumber || '', gender: d?.gender || '',
+        },
+        className: sec.class.name, sectionName: sec.name, session: year?.name || '', exam: exam.name, term,
         subjects: subjectRows, nonSubjects: nonRows,
-        obtained, total, percentage: pct, grade, remark: remarkBy.get(s.id) || '',
+        obtained, total, percentage: pct, grade: hasMarks(s.id) ? gradeIn(scale, pct) : '', remark: remarkBy.get(s.id) || '',
+        rank: hasMarks(s.id) ? rankOf(obtained) : null, classStrength: ranked.length,
+        attendance: att ? { attended: att.attended, total: att.total } : null,
+        gradingScale: scale, issueDate,
       };
-      await db.generatedReportCard.upsert({
+      const card = await db.generatedReportCard.upsert({
         where: { studentId_academicYearId_term: { studentId: s.id, academicYearId, term } },
         update: { data: cardData as any, sectionId },
         create: { schoolId, studentId: s.id, sectionId, academicYearId, term, data: cardData as any },
+        select: { id: true },
       });
-      generated++;
+      cardIds.push(card.id);
     }
-    return { message: 'Report card generated successfully', generated };
+    // cardIds let the Generate page show exactly the cards it just made.
+    return { message: 'Report card generated successfully', generated: cardIds.length, cardIds };
   }
 
   async listReportCards(schoolId: string, sectionId: string, academicYearId: string | null, term: string) {
