@@ -14,6 +14,7 @@ router.delete('/sessions/:id', requireAuth, admin, (req, res) => c.deleteSession
 // Classes
 router.get('/classes', requireAuth, (req, res) => c.listClasses(req, res));
 router.post('/classes', requireAuth, admin, (req, res) => c.saveClass(req, res));
+router.post('/classes/standard', requireAuth, admin, (req, res) => c.addStandardClasses(req, res));
 router.delete('/classes/:id', requireAuth, admin, (req, res) => c.deleteClass(req, res));
 
 // Class details

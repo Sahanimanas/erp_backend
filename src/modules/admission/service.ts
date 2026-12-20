@@ -146,7 +146,9 @@ export class AdmissionService {
     const student = await studentService.createStudent(schoolId, {
       firstName,
       lastName: rest.join(' ') || firstName,
-      email: enquiry.email || `${data.rollNumber.toLowerCase()}@student.local`,
+      // No email made up from the roll number: rolls repeat across classes, and
+      // a blank email is stored as NULL.
+      email: enquiry.email || undefined,
       password: 'Student@123',
       phone: enquiry.phone,
       gender: enquiry.gender || 'Male',

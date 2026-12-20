@@ -123,6 +123,9 @@ model School {
   // UPI payment QR image (data URL / file URL). Printed on demand bills with
   // a "Pay on this QR" caption when set.
   upiQr              String?
+  // School stamp with the principal's signature (image URL). Printed above the
+  // signature line on fee receipts and report cards when set.
+  stampSignature     String?
   website            String?
   foundedYear        Int?
   principalName      String?
@@ -588,7 +591,8 @@ model Student {
   transportRoutes      TransportStudentRoute[]
   promotions           StudentPromotion[]
 
-  @@unique([schoolId, rollNumber])
+  // Roll numbers repeat across classes (Class 1 and Class 2 both run 01, 02 …).
+  @@unique([sectionId, rollNumber])
   @@index([schoolId])
   @@index([sectionId])
   @@index([userId])
@@ -2184,4 +2188,31 @@ model SchoolSetting {
   @@unique([schoolId, section])
   @@index([schoolId])
   @@map("school_settings")
+}
+
+// ── Certificates: School Leaving and Bonafide certificates a school issues ────
+/// One issued certificate. `data` holds every field printed on it exactly as
+/// entered at issue time, so a reprint matches the original even after the
+/// student record changes. Deleting only hides it (`deletedAt`).
+model Certificate {
+  id          String    @id @default(cuid())
+  schoolId    String
+  /// SCHOOL_LEAVING | BONAFIDE
+  type        String
+  referenceNo String
+  studentId   String
+  studentName String
+  className   String?
+  session     String?
+  data        Json
+  /// The issue date printed on the certificate (YYYY-MM-DD).
+  issueDate   String
+  issuedBy    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([schoolId, type, referenceNo])
+  @@index([schoolId, type])
+  @@index([studentId])
 }

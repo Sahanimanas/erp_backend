@@ -725,7 +725,7 @@ export class PaymentsService {
       where: { id: schoolId },
       select: {
         name: true, address: true, phone: true, email: true, logo: true,
-        schoolCode: true, registrationNumber: true,
+        schoolCode: true, registrationNumber: true, stampSignature: true,
       },
     });
 

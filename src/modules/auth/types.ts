@@ -45,6 +45,7 @@ export interface AuthResponse {
     schoolLogo?: string | null;
     schoolWatermark?: string | null;
     schoolUpiQr?: string | null;
+    schoolStamp?: string | null;
     schoolAddress?: string | null;
     schoolPhone?: string | null;
     schoolEmail?: string | null;
